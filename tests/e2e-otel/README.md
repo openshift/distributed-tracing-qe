@@ -65,6 +65,7 @@ These test scenarios provide OpenTelemetry component configuration blueprints th
 | Component | Purpose | Key Features |
 |-----------|---------|-------------|
 | [oidcauthextension](./oidcauthextension/) | OIDC Authentication | Secure authentication, identity integration, access control |
+| [k8sauthextension-forwarding](./k8sauthextension-forwarding/) | Kubernetes Token Authentication with Forwarding | Fixed and checked tenant headers to a backend, token passthrough, backend denial returned to the sender, two tenants through one pipeline |
 | [filestorageext](./filestorageext/) | File-based Storage | Persistent queuing, data buffering, reliability enhancement |
 | [zpagesextension](./zpagesextension/) | Live Debug Pages | In-process `/debug/*` pages for service, pipeline and extension state |
 | [pprofextension](./pprofextension/) | Go Profiling | Exposes `net/http/pprof` endpoints for live profiling |

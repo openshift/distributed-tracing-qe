@@ -65,6 +65,8 @@ These test scenarios provide OpenTelemetry component configuration blueprints th
 | Component | Purpose | Key Features |
 |-----------|---------|-------------|
 | [oidcauthextension](./oidcauthextension/) | OIDC Authentication | Secure authentication, identity integration, access control |
+| [k8sauthextension](./k8sauthextension/) | Kubernetes Token Authentication | TokenReview of sender tokens, identity attributes, revocation of a deleted pod's token, rejection of tokens for AWS STS and OpenShift |
+| [k8sauthextension-authorization](./k8sauthextension-authorization/) | Kubernetes Access Check | SubjectAccessReview for the destination, routing on the approved tenant, tenant isolation |
 | [filestorageext](./filestorageext/) | File-based Storage | Persistent queuing, data buffering, reliability enhancement |
 | [zpagesextension](./zpagesextension/) | Live Debug Pages | In-process `/debug/*` pages for service, pipeline and extension state |
 | [pprofextension](./pprofextension/) | Go Profiling | Exposes `net/http/pprof` endpoints for live profiling |
@@ -184,7 +186,7 @@ See `tests/e2e-otel/prometheusremotewritereceiver/otel-collector-sender.yaml` fo
 ## 🛡️ Security and Authentication
 
 Components with security features:
-- **Authentication**: `oidcauthextension`
+- **Authentication**: `oidcauthextension`, `k8sauthextension`
 - **Access Control**: RBAC configurations in receiver components
 - **Secure Communication**: TLS configurations in exporter components
 

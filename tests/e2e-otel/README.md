@@ -68,6 +68,7 @@ These test scenarios provide OpenTelemetry component configuration blueprints th
 | [k8sauthextension](./k8sauthextension/) | Kubernetes Token Authentication | TokenReview of sender tokens, identity attributes, revocation of a deleted pod's token, rejection of tokens for AWS STS and OpenShift |
 | [k8sauthextension-authorization](./k8sauthextension-authorization/) | Kubernetes Access Check | SubjectAccessReview for the destination, routing on the approved tenant, tenant isolation |
 | [k8sauthextension-forwarding](./k8sauthextension-forwarding/) | Kubernetes Token Authentication with Forwarding | Fixed and checked tenant headers to a backend, token passthrough, backend denial returned to the sender, two tenants through one pipeline |
+| [k8sauthextension-mlflow](./k8sauthextension-mlflow/) | Kubernetes Token Authentication with MLflow | Token passthrough to the MLflow that the RHOAI operator deploys, access with RHOAI's own roles plus a named-experiment Role, MLflow's and the gateway's denials returned to HTTP and gRPC senders, no token in the logs |
 | [k8sauthextension-metrics-logs](./k8sauthextension-metrics-logs/) | Kubernetes Token Authentication for Metrics and Logs | Metrics and logs through the authenticated gateway, counter and log lines for rejected requests, no token in the log |
 | [filestorageext](./filestorageext/) | File-based Storage | Persistent queuing, data buffering, reliability enhancement |
 | [zpagesextension](./zpagesextension/) | Live Debug Pages | In-process `/debug/*` pages for service, pipeline and extension state |

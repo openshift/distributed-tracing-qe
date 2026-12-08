@@ -1,0 +1,44 @@
+# Extracted from konflux/integration-tests/opentelemetry-operator-e2e-test-fbc-pipeline.yaml.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rhosdt-fbc-prepare-cluster-env
+spec:
+  params:
+  - name: compute_node_type
+    type: string
+  - name: hypershift_node_count
+    type: string
+  - name: hosted_management_cluster
+    type: string
+  results:
+  - name: env
+    description: OpenShift CI workflow environment as JSON
+  steps:
+  - name: prepare-env
+    image: quay.io/konflux-ci/konflux-test:v1.4.52@sha256:aa2c97da9bb73a4e8d1c6b41950f8d902b74461be0e042debe89277fdc4ebe49
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+
+      # The ART images are named registry.redhat.io/rhosdt/*@sha256:... and exist only on the stage
+      # registry until the release is published.
+      image_content_sources=$(cat <<'EOF'
+      - source: registry.redhat.io/rhosdt
+        mirrors:
+          - registry.stage.redhat.io/rhosdt
+      EOF
+      )
+
+      jq -cn \
+        --arg computeNodeType "$(params.compute_node_type)" \
+        --arg nodeCount "$(params.hypershift_node_count)" \
+        --arg managementCluster "$(params.hosted_management_cluster)" \
+        --arg imageContentSources "$image_content_sources" \
+        '{
+          COMPUTE_NODE_TYPE: $computeNodeType,
+          HYPERSHIFT_NODE_COUNT: $nodeCount,
+          HOSTED_MANAGEMENT_CLUSTER: $managementCluster,
+          IMAGE_CONTENT_SOURCES: $imageContentSources
+        }' | tee "$(results.env.path)"
+  description: 'Prepare RHOSDT FBC end-to-end verification: prepare-cluster-env.'

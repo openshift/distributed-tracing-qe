@@ -1,0 +1,199 @@
+# Extracted from konflux/integration-tests/opentelemetry-operator-e2e-test-fbc-pipeline.yaml.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rhosdt-fbc-operators-install
+spec:
+  params:
+  - name: clusterCredentialsSecretRef
+    type: string
+  - name: TEST_IMAGE
+    type: string
+    default: quay.io/redhat-distributed-tracing-qe/konflux-e2e:latest
+    description: Product-owned test tool image. Set a digest reference for reproducible verification.
+  volumes:
+  - name: credentials
+    secret:
+      secretName: $(params.clusterCredentialsSecretRef)
+  steps:
+  - name: install-operators
+    env:
+    - name: KUBECONFIG
+      value: /credentials/kubeconfig
+    volumeMounts:
+    - name: credentials
+      mountPath: /credentials
+    image: $(params.TEST_IMAGE)
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+
+      # Loki and cluster-logging pin a channel that follows the OCP version: take the default channel of
+      # the catalog of the cluster.
+      pm_channel() {
+        oc get packagemanifest -n openshift-marketplace -o json | \
+          jq -r --arg n "$1" '[.items[] | select(.metadata.name==$n and .status.catalogSource=="redhat-operators")][0].status.defaultChannel'
+      }
+      LOKI_CHANNEL=$(pm_channel loki-operator)
+      LOGGING_CHANNEL=$(pm_channel cluster-logging)
+      for c in "${LOKI_CHANNEL}" "${LOGGING_CHANNEL}"; do
+        if [ -z "$c" ] || [ "$c" = "null" ]; then
+          echo "ERROR: could not resolve the channel of loki-operator ('${LOKI_CHANNEL}') or cluster-logging ('${LOGGING_CHANNEL}')"
+          exit 1
+        fi
+      done
+
+      echo "Installing the dependent operators"
+      cat <<EOF | oc apply -f -
+      apiVersion: project.openshift.io/v1
+      kind: Project
+      metadata:
+        name: openshift-tempo-operator
+      ---
+      apiVersion: operators.coreos.com/v1
+      kind: OperatorGroup
+      metadata:
+        name: openshift-tempo-operator
+        namespace: openshift-tempo-operator
+      spec:
+        upgradeStrategy: Default
+      ---
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: Subscription
+      metadata:
+        name: tempo-product
+        namespace: openshift-tempo-operator
+      spec:
+        channel: stable
+        installPlanApproval: Automatic
+        name: tempo-product
+        source: redhat-operators
+        sourceNamespace: openshift-marketplace
+      ---
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: Subscription
+      metadata:
+        name: amq-streams
+        namespace: openshift-operators
+      spec:
+        channel: stable
+        installPlanApproval: Automatic
+        name: amq-streams
+        source: redhat-operators
+        sourceNamespace: openshift-marketplace
+      ---
+      apiVersion: project.openshift.io/v1
+      kind: Project
+      metadata:
+        name: openshift-cluster-observability-operator
+      ---
+      apiVersion: operators.coreos.com/v1
+      kind: OperatorGroup
+      metadata:
+        name: openshift-cluster-observability-operator
+        namespace: openshift-cluster-observability-operator
+      spec:
+        upgradeStrategy: Default
+      ---
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: Subscription
+      metadata:
+        name: cluster-observability-operator
+        namespace: openshift-cluster-observability-operator
+      spec:
+        channel: stable
+        installPlanApproval: Automatic
+        name: cluster-observability-operator
+        source: redhat-operators
+        sourceNamespace: openshift-marketplace
+      ---
+      apiVersion: project.openshift.io/v1
+      kind: Project
+      metadata:
+        name: openshift-operators-redhat
+      ---
+      apiVersion: operators.coreos.com/v1
+      kind: OperatorGroup
+      metadata:
+        name: openshift-operators-redhat
+        namespace: openshift-operators-redhat
+      spec:
+        upgradeStrategy: Default
+      ---
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: Subscription
+      metadata:
+        name: loki-operator
+        namespace: openshift-operators-redhat
+      spec:
+        channel: ${LOKI_CHANNEL}
+        installPlanApproval: Automatic
+        name: loki-operator
+        source: redhat-operators
+        sourceNamespace: openshift-marketplace
+      ---
+      apiVersion: project.openshift.io/v1
+      kind: Project
+      metadata:
+        name: openshift-logging
+      ---
+      apiVersion: operators.coreos.com/v1
+      kind: OperatorGroup
+      metadata:
+        name: openshift-logging
+        namespace: openshift-logging
+      spec:
+        upgradeStrategy: Default
+      ---
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: Subscription
+      metadata:
+        name: cluster-logging
+        namespace: openshift-logging
+      spec:
+        channel: ${LOGGING_CHANNEL}
+        installPlanApproval: Automatic
+        name: cluster-logging
+        source: redhat-operators
+        sourceNamespace: openshift-marketplace
+      EOF
+
+      retry_count=30
+      sleep_duration=30
+
+      check_operator_installed() {
+        local operator=$1
+        local namespace=$2
+        local csv=""
+
+        for i in $(seq $retry_count); do
+          if [[ -z "$csv" ]]; then
+            csv=$(oc get subscription -n $namespace $operator -o jsonpath='{.status.installedCSV}')
+          fi
+
+          if [[ -z "$csv" ]]; then
+            echo "Try ${i}/${retry_count}: can't get the $operator yet. Checking again in $sleep_duration seconds"
+            sleep $sleep_duration
+          else
+            if [[ $(oc get csv -n $namespace $csv -o jsonpath='{.status.phase}') == "Succeeded" ]]; then
+              echo "$operator is successfully installed in namespace $namespace"
+              return 0
+            else
+              echo "Try ${i}/${retry_count}: $operator is not deployed yet. Checking again in $sleep_duration seconds"
+              sleep $sleep_duration
+            fi
+          fi
+        done
+
+        echo "$operator installation failed after $retry_count retries in namespace $namespace."
+        return 1
+      }
+
+      echo "Checking installation status of operators..."
+      check_operator_installed "tempo-product" openshift-tempo-operator
+      check_operator_installed "amq-streams" openshift-operators
+      check_operator_installed "cluster-observability-operator" openshift-cluster-observability-operator
+      check_operator_installed "loki-operator" openshift-operators-redhat
+      check_operator_installed "cluster-logging" openshift-logging
+      echo "Operator installation check completed."
+  description: Task to install the dependent operators from the Red Hat Operators catalog

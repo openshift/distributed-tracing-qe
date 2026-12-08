@@ -1,0 +1,183 @@
+# Extracted from konflux/integration-tests/opentelemetry-operator-e2e-test-fbc-pipeline.yaml.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rhosdt-fbc-opentelemetry-e2e-tests
+spec:
+  params:
+  - name: OTEL_TESTS_BRANCH
+    type: string
+  - name: SKIP_TESTS
+    type: string
+  - name: OTEL_NAMESPACE
+    type: string
+  - name: clusterCredentialsSecretRef
+    type: string
+  - name: TEST_IMAGE
+    type: string
+    default: quay.io/redhat-distributed-tracing-qe/konflux-e2e:latest
+    description: Product-owned test tool image. Set a digest reference for reproducible verification.
+  volumes:
+  - name: credentials
+    secret:
+      secretName: $(params.clusterCredentialsSecretRef)
+  steps:
+  - name: run-e2e-tests
+    volumeMounts:
+    - name: credentials
+      mountPath: /credentials
+    env:
+    - name: KUBECONFIG
+      value: /credentials/kubeconfig
+    - name: OTEL_TESTS_BRANCH
+      value: $(params.OTEL_TESTS_BRANCH)
+    - name: SKIP_TESTS
+      value: $(params.SKIP_TESTS)
+    - name: OTEL_NAMESPACE
+      value: $(params.OTEL_NAMESPACE)
+    image: $(params.TEST_IMAGE)
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+
+      report_result() {
+        status=$?
+        trap - EXIT
+        result=FAILURE
+        successes=0
+        failures=1
+        if [ "${status}" -eq 0 ]; then
+          result=SUCCESS
+          successes=1
+          failures=0
+        fi
+        jq -cn --arg result "${result}" --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          --argjson successes "${successes}" --argjson failures "${failures}" \
+          '{result: $result, timestamp: $timestamp, successes: $successes, failures: $failures, warnings: 0}' \
+          > "$(results.TEST_OUTPUT.path)"
+        exit "${status}"
+      }
+      trap report_result EXIT
+
+      echo "Run e2e tests"
+      git clone https://github.com/openshift/open-telemetry-opentelemetry-operator.git /tmp/otel-tests
+      cd /tmp/otel-tests
+      git checkout "${OTEL_TESTS_BRANCH}"
+
+      #Enable user workload monitoring
+      oc apply -f tests/e2e-openshift/otlp-metrics-traces/01-workload-monitoring.yaml
+      unset NAMESPACE
+
+      # Install the Prometheus ScrapeConfig CRD from a pinned release, unless the cluster already has it
+      if oc get crd scrapeconfigs.monitoring.coreos.com >/dev/null 2>&1; then
+        echo "The ScrapeConfig CRD exists, not changing it"
+      else
+        oc create -f https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.94.1/example/prometheus-operator-crd/monitoring.coreos.com_scrapeconfigs.yaml || { echo "Could not install the ScrapeConfig CRD"; exit 1; }
+      fi
+
+      # The OpenShift version of the cluster selects the sidecar tests and the tests to skip
+      oc_version=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' 2>/dev/null || true)
+      oc_version_major=${oc_version%%.*}
+      oc_version_minor=${oc_version#*.}
+      oc_version_minor=${oc_version_minor%%.*}
+      [[ "$oc_version_major" =~ ^[0-9]+$ && "$oc_version_minor" =~ ^[0-9]+$ ]] || { oc_version_major=""; oc_version_minor=""; }
+
+      # The Loki Operator of OpenShift 4.16 and older has no OTLP ingestion, which this test exports to.
+      # The old Konflux pipeline for 4.14 and the OCP CI stage jobs of 4.16 and older skip it as well.
+      if [[ "$oc_version_major" == "4" ]] && [[ "$oc_version_minor" -le 16 ]]; then
+        echo "OpenShift ${oc_version_major}.${oc_version_minor}: skipping the LokiStack test, the Loki Operator has no OTLP ingestion"
+        SKIP_TESTS+=" tests/e2e-openshift/export-to-cluster-logging-lokistack"
+      fi
+
+      # Remove test cases to be skipped from the test run
+      IFS=' ' read -ra SKIP_TEST_ARRAY <<< "$SKIP_TESTS"
+      SKIP_TESTS_TO_REMOVE=""
+      INVALID_TESTS=""
+      for test in "${SKIP_TEST_ARRAY[@]}"; do
+        if [[ "$test" == tests/* ]]; then
+          SKIP_TESTS_TO_REMOVE+=" $test"
+        else
+          INVALID_TESTS+=" $test"
+        fi
+      done
+
+      if [[ -n "$INVALID_TESTS" ]]; then
+        echo "These test cases are not valid to be skipped: $INVALID_TESTS"
+      fi
+
+      if [[ -n "$SKIP_TESTS_TO_REMOVE" ]]; then
+        rm -rf $SKIP_TESTS_TO_REMOVE
+      fi
+
+      # The .chainsaw.yaml of the product branch writes the JUnit report here and chainsaw fails when
+      # the directory does not exist.
+      mkdir -p .testresults/e2e
+
+      # Initialize a variable to keep track of errors
+      any_errors=false
+
+      # Set the sidecar selector from the OpenShift version
+      selector="sidecar=legacy"
+      if [[ -n "$oc_version_major" ]] && { [[ "$oc_version_major" -gt 4 ]] || [[ "$oc_version_minor" -ge 16 ]]; }; then
+        selector="sidecar=native"
+      fi
+
+      # Execute OpenTelemetry e2e tests
+      chainsaw test \
+      --quiet \
+      --test-dir \
+      tests/e2e \
+      tests/e2e-autoscale \
+      tests/e2e-crd-validations \
+      tests/e2e-openshift \
+      tests/e2e-instrumentation \
+      tests/e2e-pdb \
+      tests/e2e-otel \
+      tests/e2e-multi-instrumentation \
+      tests/e2e-targetallocator-cr \
+      tests/e2e-targetallocator || any_errors=true
+
+      # Execute sidecar-related tests with version-dependent selector
+      chainsaw test \
+      --quiet \
+      --selector "$selector" \
+      --test-dir \
+      tests/e2e-prometheuscr \
+      tests/e2e-sidecar || any_errors=true
+
+      # Set the operator environment variables for metadata filters tests.
+      OTEL_CSV_NAME=$(oc get subscription opentelemetry-product -n "${OTEL_NAMESPACE}" -o jsonpath='{.status.installedCSV}')
+      if [ -z "${OTEL_CSV_NAME}" ]; then
+        echo "Could not read the installed CSV from the subscription, exiting with error."
+        exit 1
+      fi
+      oc -n "${OTEL_NAMESPACE}" patch csv "${OTEL_CSV_NAME}" --type=json -p '[
+        {"op":"add","path":"/spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-","value":{"name":"ANNOTATIONS_FILTER","value":".*filter.out,config.*.gke.io.*"}},
+        {"op":"add","path":"/spec/install/spec/deployments/0/spec/template/spec/containers/0/env/-","value":{"name":"LABELS_FILTER","value":".*filter.out"}}
+      ]'
+      sleep 60
+      if oc -n "${OTEL_NAMESPACE}" get deployment opentelemetry-operator-controller-manager -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' | grep -q "True"; then
+          echo "Operator deployment updated successfully for metadata filters, continuing script execution..."
+      else
+          echo "Operator deployment update for metadata filters failed, exiting with error."
+          exit 1
+      fi
+
+      # Execute OpenTelemetry e2e tests
+      chainsaw test \
+      --quiet \
+      --test-dir \
+      tests/e2e-metadata-filters || any_errors=true
+
+      # Check if any errors occurred
+      if $any_errors; then
+        echo "Tests failed, check the logs for more details."
+        exit 1
+      else
+        echo "All the tests passed."
+      fi
+  description: Task to run the tests of the product branch
+  results:
+  - name: TEST_OUTPUT
+    type: string
+    description: Konflux test result; SUCCESS only when every test group completes successfully.

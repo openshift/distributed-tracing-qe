@@ -1,0 +1,103 @@
+# Extracted from konflux/integration-tests/opentelemetry-operator-e2e-test-fbc-pipeline.yaml.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rhosdt-fbc-install-operator-from-fbc
+spec:
+  params:
+  - name: FBC_FRAGMENT
+    type: string
+  - name: namespace
+    type: string
+  - name: clusterCredentialsSecretRef
+    type: string
+  - name: TEST_IMAGE
+    type: string
+    default: quay.io/redhat-distributed-tracing-qe/konflux-e2e:latest
+    description: Product-owned test tool image. Set a digest reference for reproducible verification.
+  volumes:
+  - name: credentials
+    secret:
+      secretName: $(params.clusterCredentialsSecretRef)
+  steps:
+  - name: install-operator
+    env:
+    - name: KUBECONFIG
+      value: /credentials/kubeconfig
+    - name: FBC_FRAGMENT
+      value: $(params.FBC_FRAGMENT)
+    - name: OTEL_NAMESPACE
+      value: $(params.namespace)
+    volumeMounts:
+    - name: credentials
+      mountPath: /credentials
+    image: $(params.TEST_IMAGE)
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+
+      echo "Installing the OpenTelemetry operator from ${FBC_FRAGMENT}"
+
+      oc create namespace "${OTEL_NAMESPACE}" --dry-run=client -o yaml | oc apply -f -
+      oc label namespace "${OTEL_NAMESPACE}" openshift.io/cluster-monitoring=true --overwrite
+
+      cat <<EOF | oc apply -f -
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: CatalogSource
+      metadata:
+        name: art-catalog-otel
+        namespace: openshift-marketplace
+      spec:
+        sourceType: grpc
+        image: ${FBC_FRAGMENT}
+        displayName: ART Catalog OTEL
+        publisher: ART
+      ---
+      apiVersion: operators.coreos.com/v1
+      kind: OperatorGroup
+      metadata:
+        name: ${OTEL_NAMESPACE}
+        namespace: ${OTEL_NAMESPACE}
+      spec:
+        upgradeStrategy: Default
+      ---
+      apiVersion: operators.coreos.com/v1alpha1
+      kind: Subscription
+      metadata:
+        name: opentelemetry-product
+        namespace: ${OTEL_NAMESPACE}
+      spec:
+        channel: stable
+        installPlanApproval: Automatic
+        name: opentelemetry-product
+        source: art-catalog-otel
+        sourceNamespace: openshift-marketplace
+      EOF
+
+      echo "Waiting for the catalog source"
+      for i in $(seq 1 40); do
+        state=$(oc get catalogsource art-catalog-otel -n openshift-marketplace -o jsonpath='{.status.connectionState.lastObservedState}')
+        [ "${state}" = "READY" ] && break
+        echo "Try ${i}/40: catalog source state is '${state}'"
+        sleep 15
+      done
+      [ "${state}" = "READY" ] || { echo "The catalog source did not become READY"; oc get pods -n openshift-marketplace; exit 1; }
+
+      echo "Waiting for the operator"
+      csv=""
+      for i in $(seq 1 60); do
+        csv=$(oc get subscription opentelemetry-product -n "${OTEL_NAMESPACE}" -o jsonpath='{.status.installedCSV}')
+        if [ -n "${csv}" ] && [ "$(oc get csv "${csv}" -n "${OTEL_NAMESPACE}" -o jsonpath='{.status.phase}')" = "Succeeded" ]; then
+          echo "${csv} is installed"
+          break
+        fi
+        echo "Try ${i}/60: the operator is not installed yet (csv: '${csv}')"
+        sleep 20
+      done
+      if [ -z "${csv}" ] || [ "$(oc get csv "${csv}" -n "${OTEL_NAMESPACE}" -o jsonpath='{.status.phase}')" != "Succeeded" ]; then
+        echo "The operator was not installed (csv: '${csv}')"
+        oc get subscription,installplan,csv -n "${OTEL_NAMESPACE}" || true
+        exit 1
+      fi
+      oc wait --for condition=Available -n "${OTEL_NAMESPACE}" deployment opentelemetry-operator-controller-manager --timeout=5m
+  description: Installs the OpenTelemetry operator from the FBC fragment with a CatalogSource and a Subscription

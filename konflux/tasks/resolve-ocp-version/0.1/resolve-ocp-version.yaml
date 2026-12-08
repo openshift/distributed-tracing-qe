@@ -1,0 +1,69 @@
+# Extracted from konflux/integration-tests/opentelemetry-operator-e2e-test-fbc-pipeline.yaml.
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rhosdt-fbc-resolve-ocp-version
+spec:
+  params:
+  - name: FBC_FRAGMENT
+    type: string
+  - name: OCP_VERSION
+    type: string
+  results:
+  - name: ocp-version
+    description: OCP version of the FBC fragment
+  - name: matches
+    description: '"true" when the FBC fragment is for the OCP version of this scenario'
+  steps:
+  - name: resolve
+    image: quay.io/konflux-ci/konflux-test:v1.4.52@sha256:aa2c97da9bb73a4e8d1c6b41950f8d902b74461be0e042debe89277fdc4ebe49
+    env:
+    - name: FBC_FRAGMENT
+      value: $(params.FBC_FRAGMENT)
+    - name: OCP_VERSION
+      value: $(params.OCP_VERSION)
+    script: |
+      #!/bin/bash
+      set -euo pipefail
+
+      # Only the config blob of the image is read (an FBC image is large). The label
+      # com.redhat.fbc.openshift.version (a JSON array, for example ["v4.14"]) wins when it is set,
+      # otherwise the version label of the operator-registry base image is used (for example v4.21.0).
+      raw=$(skopeo inspect --retry-times 3 --config --override-os linux --override-arch amd64 "docker://${FBC_FRAGMENT}" \
+        | jq -r '.config.Labels["com.redhat.fbc.openshift.version"] // .config.Labels.version // empty')
+      if [ -z "${raw}" ]; then
+        echo "ERROR: no OCP version label on ${FBC_FRAGMENT}"
+        exit 1
+      fi
+      versions=$(echo "${raw}" | tr -d '[]" ' | tr ',' '\n' | sed -E 's/^v//' | cut -d. -f1,2)
+      echo "FBC fragment ${FBC_FRAGMENT} is for OCP: $(echo "${versions}" | tr "\n" " ")"
+      echo "This scenario runs on OCP ${OCP_VERSION}"
+
+      # Auto is opt-in for a composite verification Pipeline: use the single
+      # OCP minor of this artifact instead of a fixed scenario target.
+      if [ "${OCP_VERSION}" = "auto" ]; then
+        versions=$(printf '%s\n' "${versions}" | sort -u)
+        if [ "$(printf '%s\n' "${versions}" | wc -l)" -ne 1 ] || ! [[ "${versions}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+          echo "ERROR: auto requires exactly one valid OCP minor on the FBC, got '${versions}'"
+          exit 1
+        fi
+        echo -n "${versions}" > "$(results.ocp-version.path)"
+        echo -n "true" > "$(results.matches.path)"
+        exit 0
+      fi
+
+      want="${OCP_VERSION#v}"
+      if ! [[ "${want}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+        echo "ERROR: ocp_version must look like 4.22, got '${OCP_VERSION}'"
+        exit 1
+      fi
+
+      echo -n "$(echo "${versions}" | head -n1)" > "$(results.ocp-version.path)"
+      if echo "${versions}" | grep -qxF "${want}"; then
+        echo -n "true" > "$(results.matches.path)"
+      else
+        echo "Skipping: not the OCP version of this scenario."
+        echo -n "false" > "$(results.matches.path)"
+      fi
+  description: Finds the OCP version of the FBC fragment and compares it with ocp_version OCP_VERSION=auto selects
+    the single artifact minor; explicit mismatches report matches=false.

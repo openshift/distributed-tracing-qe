@@ -962,6 +962,14 @@ spec:
                 SKIP_TESTS+=" tests/e2e-openshift/export-to-cluster-logging-lokistack"
               fi
 
+              # The must-gather test is skipped until it uses a must-gather image with the fix for TRACING-7108
+              # (open-telemetry/opentelemetry-operator#6042). The released image stops gathering at a collector pod whose
+              # logs cannot be read yet, such as a pod of another test that is still starting, so the test fails on that
+              # known bug. The OpenShift CI jobs skip it as well. To re-enable the test, remove these lines and set
+              # MUSTGATHER_IMG to an image with the fix.
+              echo "Skipping tests/e2e-openshift/must-gather until the test uses a must-gather image with the fix (TRACING-7108)"
+              SKIP_TESTS+=" tests/e2e-openshift/must-gather"
+
               # Remove test cases to be skipped from the test run
               IFS=' ' read -ra SKIP_TEST_ARRAY <<< "$SKIP_TESTS"
               SKIP_TESTS_TO_REMOVE=""

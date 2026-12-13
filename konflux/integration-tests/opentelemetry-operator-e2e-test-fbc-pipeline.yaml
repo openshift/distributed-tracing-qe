@@ -70,13 +70,61 @@ spec:
       params:
         - name: SNAPSHOT
           value: $(params.SNAPSHOT)
-    - name: resolve-ocp-version
-      description: Finds the OCP version of the FBC fragment and compares it with ocp_version
+    - name: translate-pullspec
+      description: |
+        ART builds FBC images in art-images and mirrors them to art-fbc after the conforma ITS
+        passes. The Snapshot pullspec points to art-images, which our pipeline cannot pull from.
+        This task translates the pullspec to art-fbc and waits for the mirror.
       runAfter:
         - parse-metadata
       params:
-        - name: FBC_FRAGMENT
+        - name: PULLSPEC
           value: $(tasks.parse-metadata.results.component-container-image)
+      taskSpec:
+        params:
+          - name: PULLSPEC
+            type: string
+        results:
+          - name: fbc-fragment
+            description: Pullspec of the FBC fragment in art-fbc
+        steps:
+          - name: translate
+            image: quay.io/konflux-ci/konflux-test:v1.4.52@sha256:aa2c97da9bb73a4e8d1c6b41950f8d902b74461be0e042debe89277fdc4ebe49
+            env:
+              - name: PULLSPEC
+                value: $(params.PULLSPEC)
+            script: |
+              #!/bin/bash
+              set -euo pipefail
+
+              FBC="${PULLSPEC/\/art-images@/\/art-fbc@}"
+              if [ "${FBC}" = "${PULLSPEC}" ]; then
+                echo "Pullspec does not contain /art-images@, using as-is: ${PULLSPEC}"
+                echo -n "${PULLSPEC}" > "$(results.fbc-fragment.path)"
+                exit 0
+              fi
+
+              echo "Translated pullspec: ${PULLSPEC} -> ${FBC}"
+
+              for i in $(seq 1 10); do
+                if skopeo inspect --retry-times 3 --raw --override-os linux --override-arch amd64 "docker://${FBC}" >/dev/null 2>&1; then
+                  echo "Image is available in art-fbc"
+                  echo -n "${FBC}" > "$(results.fbc-fragment.path)"
+                  exit 0
+                fi
+                echo "Try ${i}/10: image not yet in art-fbc, waiting 60s for the mirror..."
+                sleep 60
+              done
+
+              echo "ERROR: image not available in art-fbc after 10 minutes: ${FBC}"
+              exit 1
+    - name: resolve-ocp-version
+      description: Finds the OCP version of the FBC fragment and compares it with ocp_version
+      runAfter:
+        - translate-pullspec
+      params:
+        - name: FBC_FRAGMENT
+          value: $(tasks.translate-pullspec.results.fbc-fragment)
         - name: OCP_VERSION
           value: $(params.ocp_version)
       taskSpec:
@@ -140,7 +188,7 @@ spec:
         - name: APPLICATION_NAME
           value: $(tasks.parse-metadata.results.application-name)
         - name: FBC_FRAGMENT
-          value: $(tasks.parse-metadata.results.component-container-image)
+          value: $(tasks.translate-pullspec.results.fbc-fragment)
         - name: TESTS_BRANCH_OVERRIDE
           value: $(params.otel_tests_branch)
         - name: RHOSDT_VERSION_OVERRIDE
@@ -430,7 +478,7 @@ spec:
           values: ["true"]
       params:
         - name: FBC_FRAGMENT
-          value: $(tasks.parse-metadata.results.component-container-image)
+          value: $(tasks.translate-pullspec.results.fbc-fragment)
         - name: namespace
           value: $(params.namespace)
         - name: clusterCredentialsSecretRef

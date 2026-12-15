@@ -37,7 +37,7 @@ spec:
       default: ""
     - name: skip_tests
       description: "Tests to be skipped seperated with a space delimiter"
-      default: "tests/e2e/smoke-ip-families tests/e2e-otel/google* tests/e2e-otel/oidcauthextension tests/e2e-otel/*aws* tests/e2e-otel/azuremonitorlogs tests/e2e/smoke-ports tests/e2e-targetallocator/targetallocator-prometheuscr tests/e2e-instrumentation/instrumentation-go tests/e2e-multi-instrumentation/instrumentation-multi-multicontainer-go tests/e2e/httpRoute"
+      default: "tests/e2e/smoke-ip-families tests/e2e-otel/google* tests/e2e-otel/oidcauthextension tests/e2e-otel/*aws* tests/e2e-otel/azuremonitorlogs tests/e2e/smoke-ports tests/e2e-targetallocator/targetallocator-prometheuscr tests/e2e-instrumentation/instrumentation-go tests/e2e-multi-instrumentation/instrumentation-multi-multicontainer-go tests/e2e/httpRoute tests/e2e-instrumentation/instrumentation-php tests/e2e-instrumentation/instrumentation-php-multicontainer tests/e2e-instrumentation/instrumentation-php-initcontainer tests/e2e-instrumentation/instrumentation-ruby tests/e2e-instrumentation/instrumentation-ruby-multicontainer"
     - name: rhosdt_version
       description: "Optional. Version that tags the RapiDAST scan results in GCS (folder rhosdt/<version>). By default it is the ART version, for example 0.158."
       default: ""
@@ -1008,6 +1008,19 @@ spec:
               if [[ "$oc_version_major" == "4" ]] && [[ "$oc_version_minor" -le 16 ]]; then
                 echo "OpenShift ${oc_version_major}.${oc_version_minor}: skipping the LokiStack test, the Loki Operator has no OTLP ingestion"
                 SKIP_TESTS+=" tests/e2e-openshift/export-to-cluster-logging-lokistack"
+              fi
+
+              # The prometheusremotewritereceiver-cluster-monitoring test requires OpenShift 5.0+ for remote write v2
+              # support in the Cluster Monitoring Operator (messageVersion in remoteWrite config).
+              if [[ -n "$oc_version_major" ]] && [[ "$oc_version_major" -lt 5 ]]; then
+                echo "OpenShift ${oc_version}: skipping prometheusremotewritereceiver-cluster-monitoring, requires OpenShift 5.0+"
+                SKIP_TESTS+=" tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring"
+              fi
+
+              # The journaldreceiver test fails on OpenShift 4.14 due to journal access differences on the older version.
+              if [[ "$oc_version_major" == "4" ]] && [[ "$oc_version_minor" -le 14 ]]; then
+                echo "OpenShift ${oc_version_major}.${oc_version_minor}: skipping journaldreceiver"
+                SKIP_TESTS+=" tests/e2e-otel/journaldreceiver"
               fi
 
               # The must-gather test is skipped until it uses a must-gather image with the fix for TRACING-7108

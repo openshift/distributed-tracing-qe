@@ -1018,6 +1018,11 @@ spec:
               echo "Skipping tests/e2e-openshift/must-gather until the test uses a must-gather image with the fix (TRACING-7108)"
               SKIP_TESTS+=" tests/e2e-openshift/must-gather"
 
+              # The OSSM grpc tracing test needs OpenShift Service Mesh 2.6, which this pipeline does not install.
+              # It runs in the e2e-ossm job of OpenShift CI, and the full-suite jobs there skip it as well.
+              echo "Skipping tests/e2e-openshift/ossm-grpc-tracing, it needs OpenShift Service Mesh"
+              SKIP_TESTS+=" tests/e2e-openshift/ossm-grpc-tracing"
+
               # Remove test cases to be skipped from the test run
               IFS=' ' read -ra SKIP_TEST_ARRAY <<< "$SKIP_TESTS"
               SKIP_TESTS_TO_REMOVE=""

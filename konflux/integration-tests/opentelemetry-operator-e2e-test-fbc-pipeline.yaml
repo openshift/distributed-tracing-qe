@@ -1017,12 +1017,6 @@ spec:
                 SKIP_TESTS+=" tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring"
               fi
 
-              # The journaldreceiver test fails on OpenShift 4.14 due to journal access differences on the older version.
-              if [[ "$oc_version_major" == "4" ]] && [[ "$oc_version_minor" -le 14 ]]; then
-                echo "OpenShift ${oc_version_major}.${oc_version_minor}: skipping journaldreceiver"
-                SKIP_TESTS+=" tests/e2e-otel/journaldreceiver"
-              fi
-
               # The must-gather test is skipped until it uses a must-gather image with the fix for TRACING-7108
               # (open-telemetry/opentelemetry-operator#6042). The released image stops gathering at a collector pod whose
               # logs cannot be read yet, such as a pod of another test that is still starting, so the test fails on that

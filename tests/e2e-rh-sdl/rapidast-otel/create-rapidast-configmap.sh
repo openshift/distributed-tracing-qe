@@ -1,12 +1,14 @@
 #!/bin/bash
+set -eo pipefail
 
 otel_token=$(oc create token privileged-sa -n rapidast-otel)
 
-# RapiDAST scans one OpenAPI document per run. The OpenTelemetry operator API is split in two versions of the
-# opentelemetry.io group: v1alpha1 (Instrumentation, OpAMPBridge, TargetAllocator) and v1beta1 (OpenTelemetryCollector,
-# which is no longer served as v1alpha1). Generate one RapiDAST config for each, the job runs them one after the other.
+# RapiDAST scans one OpenAPI document per run, and the scan of the opentelemetry.io group sends about 170,000 requests to
+# the API server, so it takes as long as they take to get there: from a cluster far from its API server it runs past the
+# assert timeout. The job scans each served version of each kind of the group in a pod of its own, all at the same time:
+# a scan reads the OpenAPI document of its version and excludes the paths of the other kinds.
 rapidast_config() {
-  local short_name=$1 api_version=$2
+  local short_name=$1 api_version=$2 other_kinds=$3
   cat <<EOF
 config:
   configVersion: 6
@@ -46,6 +48,9 @@ scanners:
     apiScan:
       apis:
         apiUrl: "https://kubernetes.default.svc/openapi/v3/apis/opentelemetry.io/${api_version}"
+$(if [ -n "${other_kinds}" ]; then
+  printf '    urls:\n      excludes:\n        - %s\n' "'.*/(${other_kinds})([/?].*)?'"
+fi)
     passiveScan:
       disabledRules: "2"
     activeScan:
@@ -58,20 +63,47 @@ scanners:
 EOF
 }
 
-# Define the content for the ConfigMap, with one config file per API version
-configmap_content=$(cat <<EOF
+# One line per kind of the group, from its CRD: the plural, then each version it is served in. Operator 0.164.0 and
+# later serve OpenTelemetryCollector only as v1beta1, so the scans follow the CRDs of the cluster.
+kinds=$(oc get crd -o jsonpath='{range .items[?(@.spec.group=="opentelemetry.io")]}{.spec.names.plural}{range .spec.versions[?(@.served==true)]}{" "}{.name}{end}{"\n"}{end}' | sort)
+plurals=$(echo "${kinds}" | cut -d' ' -f1)
+
+data=""
+scans=0
+while read -r plural versions; do
+  [ -n "${plural}" ] || continue
+  other_kinds=$(echo "${plurals}" | awk -v kind="${plural}" '$0 != kind' | paste -sd'|' -)
+  for version in ${versions}; do
+    echo "Scan ${scans}: ${plural} ${version}"
+    data+="  scan-${scans}.yaml: |
+$(rapidast_config "otel-${version}-${plural}" "${version}" "${other_kinds}" | sed 's/^/    /')
+"
+    scans=$((scans + 1))
+  done
+done <<< "${kinds}"
+
+# The job runs a pod for each scan, the pod with index N runs scan-N.yaml
+max_scans=$(sed -n 's/^  completions: *//p' rapidast-job.yaml)
+if [ -z "${max_scans}" ]; then
+  echo "No completions found in rapidast-job.yaml"
+  exit 1
+fi
+if [ "${scans}" -eq 0 ]; then
+  echo "No CRD of the opentelemetry.io group found, is the operator installed?"
+  exit 1
+fi
+if [ "${scans}" -gt "${max_scans}" ]; then
+  echo "${scans} scans but rapidast-job.yaml runs ${max_scans} pods, raise its completions and parallelism and the succeeded count of assert-rapidast-job.yaml to ${scans}"
+  exit 1
+fi
+
+# Create the ConfigMap
+oc -n rapidast-otel create -f - <<EOF
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: rapidast-configmap
   namespace: rapidast-otel
 data:
-  rapidastconfig-v1alpha1.yaml: |
-$(rapidast_config "otel" "v1alpha1" | sed 's/^/    /')
-  rapidastconfig-v1beta1.yaml: |
-$(rapidast_config "otel-v1beta1" "v1beta1" | sed 's/^/    /')
+${data}
 EOF
-)
-
-# Create the ConfigMap
-echo "$configmap_content" | oc -n rapidast-otel create -f -

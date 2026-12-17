@@ -4,4 +4,4 @@ metadata:
   name: rapidast-job
   namespace: rapidast-otel
 status:
-  succeeded: 1
+  succeeded: 5

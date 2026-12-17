@@ -1,27 +1,15 @@
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: rapidast-pvc
-  namespace: rapidast-otel
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 1Gi
-  volumeMode: Filesystem
-
----
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: rapidast-job
   namespace: rapidast-otel
 spec:
-  backoffLimit: 0
-  completionMode: NonIndexed
-  completions: 1
-  parallelism: 1
+  # One pod for each scan of create-rapidast-configmap.sh, all at the same time. A failed scan does not stop the others
+  # (backoffLimitPerIndex, Kubernetes 1.29 and later; older versions retry a failed scan up to 6 times).
+  completionMode: Indexed
+  completions: 5
+  parallelism: 5
+  backoffLimitPerIndex: 0
   suspend: false
   template:
     metadata:
@@ -36,16 +24,17 @@ spec:
         - sh
         - -c
         - |
-          # Run rapidast once for each API version of the opentelemetry.io group (v1alpha1 and v1beta1)
-          # and process the results of both. Both scans always run, the job fails at the end if one of them failed,
-          # so that a missing report of one version is not hidden by the clean report of the other.
+          # Run the scan of this pod's index, the pods of indexes without a scan have nothing to do
+          config="/helm/config/scan-${JOB_COMPLETION_INDEX}.yaml"
+          if [ ! -f "$config" ]; then
+            echo "No scan for index ${JOB_COMPLETION_INDEX}"
+            exit 0
+          fi
           scan_failed=0
-          for config in /helm/config/rapidastconfig-*.yaml; do
-            rapidast.py --log-level debug --config "$config" || {
-              echo "rapidast failed for $config"
-              scan_failed=1
-            }
-          done
+          rapidast.py --log-level debug --config "$config" || {
+            echo "rapidast failed for $config"
+            scan_failed=1
+          }
           
           # Process JSON report
           report=$(find /opt/rapidast/results/ -name zap-report.json -exec cat {} \;)
@@ -68,7 +57,7 @@ spec:
             exit 1
           fi
           if [ "$scan_failed" -ne 0 ]; then
-            echo "rapidast did not complete the scan of every API version, please check the log"
+            echo "rapidast did not complete the scan, please check the log"
             exit 1
           fi
         image: quay.io/redhatproductsecurity/rapidast:latest
@@ -82,10 +71,13 @@ spec:
             memory: "4Gi"
             cpu: "2000m"
         securityContext:
-          privileged: true
+          allowPrivilegeEscalation: false
+          # The image's user is the name rapidast, runAsNonRoot needs its UID to start the container
+          runAsNonRoot: true
+          runAsUser: 1000
           capabilities:
-            add:
-              - SYS_ADMIN
+            drop:
+              - ALL
         env:
         - name: _JAVA_OPTIONS
           value: "-DmaxYamlCodePoints=99999999"
@@ -109,8 +101,7 @@ spec:
           name: rapidast-configmap
         name: config-volume
       - name: results-volume
-        persistentVolumeClaim:
-          claimName: rapidast-pvc
+        emptyDir: {}
       - name: gcs-key
         secret:
           secretName: rapidast-sa-rhosdt-key

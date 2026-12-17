@@ -13,9 +13,12 @@ The test suite contains two main test scenarios:
 ### 1. rapidast-otel/
 Security testing for OpenTelemetry operator APIs
 - **Target**: OpenTelemetry operator API endpoints (`opentelemetry.io/v1alpha1` and `opentelemetry.io/v1beta1`)
-- **Scope**: Kubernetes API server endpoints for OTel resources. RapiDAST scans one OpenAPI document per run, so the
-  ConfigMap holds a config for each version and the job runs them one after the other. `v1beta1` is the only version
-  that serves `OpenTelemetryCollector` since operator 0.164.0.
+- **Scope**: Kubernetes API server endpoints for OTel resources. RapiDAST scans one OpenAPI document per run. The
+  ConfigMap holds a config for each served version of each kind, read from the CRDs of the cluster: it scans the
+  OpenAPI document of the version and excludes the paths of the other kinds. The job runs the configs at the same time,
+  one pod each (`completions` of `rapidast-job.yaml` is the most it runs), so a cluster far from its API server does
+  not add up the time of every scan. `v1beta1` is the only version that serves `OpenTelemetryCollector` since operator
+  0.164.0.
 
 ### 2. rapidast-tempo/
 Security testing for Tempo operator APIs
@@ -172,13 +175,18 @@ Tests pass when:
 ## Resource Requirements
 
 ### Compute Resources
+Per scan pod; `rapidast-otel` runs one pod per scan, all at the same time.
 - **CPU**: 500m requests, 2000m limits
 - **Memory**: 1Gi requests, 4Gi limits
-- **Storage**: 1Gi PersistentVolume for results
+- **Storage**: `rapidast-otel` keeps the results of each pod in an `emptyDir` (each scan uploads its own to GCS),
+  `rapidast-tempo` a 1Gi PersistentVolume
 
 ### Security Context
-- **Privileged**: Required for comprehensive security testing
-- **Capabilities**: SYS_ADMIN for advanced scanning features
+- **rapidast-otel**: The scan container runs as a non-root user (UID 1000), drops all capabilities and cannot escalate
+  privileges, and the namespace enforces the `baseline` Pod Security level. RapiDAST runs ZAP in its own container
+  (`container.type: "none"`).
+- **rapidast-tempo**: The scan container runs privileged, with the `SYS_ADMIN` capability.
+- **Service account**: `privileged-sa` is bound to `cluster-admin`, so that its token reaches every API the scan covers.
 
 ## Troubleshooting
 

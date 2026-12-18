@@ -14,12 +14,6 @@ Comprehensive test suite for distributed tracing components, focused on OpenTele
 ### Running Tests
 
 ```bash
-# Run all OpenTelemetry component tests
-chainsaw test --test-dir tests/e2e-otel/
-
-# Run specific component test
-chainsaw test --test-dir tests/e2e-otel/filelog/
-
 # Run disconnected environment tests
 chainsaw test --test-dir tests/e2e-disconnected/
 
@@ -45,57 +39,9 @@ docker build -f Dockerfile-konflux -t distributed-tracing-qe-konflux .
 
 ## Test Categories
 
-### 🔧 OpenTelemetry Components (`tests/e2e-otel/`)
+### 🔧 OpenTelemetry Components
 
-End-to-end tests for individual OpenTelemetry Collector components:
-
-**Receivers**
-- `filelog` - File-based log collection
-- `hostmetricsreceiver` - Host system metrics
-- `k8sclusterreceiver` - Kubernetes cluster metrics
-- `k8seventsreceiver` - Kubernetes events
-- `kubeletstatsreceiver` - Kubelet statistics
-- `k8sobjectsreceiver` - Kubernetes object monitoring
-- `journaldreceiver` - systemd journal logs
-- `otlpjsonfilereceiver` - OTLP JSON file input
-- `webhookeventreceiver` - Webhook events over HTTP (HMAC and header authentication)
-
-**Processors**
-- `transformprocessor` - Data transformation
-- `filterprocessor` - Data filtering
-- `groupbyattrsprocessor` - Attribute grouping
-- `tailsamplingprocessor` - Intelligent sampling
-- `probabilisticsamplerprocessor` - Probabilistic sampling
-- `logdedupprocessor` - Log deduplication
-- `spanprocessor` - Span renaming and status override
-- `cumulativetodeltaprocessor` - Cumulative to delta metric conversion
-- `redactionprocessor` - Sensitive data redaction
-
-**Exporters**
-- `prometheusremotewriteexporter` - Prometheus integration
-- `awsxrayexporter` - AWS X-Ray integration
-- `awscloudwatchlogsexporter` - AWS CloudWatch logs
-- `loadbalancingexporter` - Load balanced export
-- `googlemanagedprometheus` - Google Cloud monitoring
-- `syslogexporter` - Syslog export (RFC 5424/3164, TLS, octet counting)
-
-**Connectors**
-- `routingconnector` - Data routing
-- `forwardconnector` - Data forwarding
-- `countconnector` - Metric generation
-- `spanmetricsconnector` - R.E.D metrics from spans
-
-**Extensions**
-- `oidcauthextension` - OIDC authentication
-- `filestorageext` - File-based storage
-- `zpagesextension` - Live debug pages
-- `pprofextension` - Go profiling
-- `jaegerremotesampling` - Remote sampling strategies
-- `headerssetterextension` - Header propagation
-- `memorylimiterextension` - Memory protection
-
-**Signal Support (Tech Preview)**
-- `profilesignal` - Profiles signal support validation
+The OpenTelemetry collector component tests (`tests/e2e-otel/`) moved to the `tests/e2e-otel` directory of the product operator repository, [openshift/open-telemetry-opentelemetry-operator](https://github.com/openshift/open-telemetry-opentelemetry-operator/tree/main/tests/e2e-otel), and are maintained there.
 
 ### 🔌 Disconnected Environments (`tests/e2e-disconnected/`)
 
@@ -190,23 +136,6 @@ Test directories provide production-ready configuration examples for:
 - Data processing pipelines
 - Monitoring integration
 - Security and authentication
-
-## Use Cases by Category
-
-**Metrics Collection**
-- Infrastructure: `hostmetricsreceiver`, `kubeletstatsreceiver`
-- Application: `k8sclusterreceiver`, `k8sobjectsreceiver`
-- Export: `prometheusremotewriteexporter`, `googlemanagedprometheus`
-
-**Log Management**
-- Collection: `filelog`, `journaldreceiver`
-- Processing: `transformprocessor`, `filterprocessor`
-- Export: `awscloudwatchlogsexporter`
-
-**Distributed Tracing**
-- Collection: `otlpjsonfilereceiver`
-- Processing: `tailsamplingprocessor`, `groupbyattrsprocessor`
-- Export: `awsxrayexporter`, `loadbalancingexporter`
 
 ## Contributing
 

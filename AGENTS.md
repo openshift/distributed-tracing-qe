@@ -29,12 +29,6 @@ All tests in this repository use the Chainsaw testing framework (https://kyverno
 **Important**: Always run tests from the repository root directory.
 
 ```bash
-# Run all OpenTelemetry component tests
-chainsaw test --test-dir tests/e2e-otel/
-
-# Run specific component test
-chainsaw test --test-dir tests/e2e-otel/filelog/
-
 # Run disconnected environment tests
 chainsaw test --test-dir tests/e2e-disconnected/
 
@@ -65,11 +59,7 @@ docker build -f Dockerfile-konflux -t distributed-tracing-qe-konflux .
 
 The repository is organized into the following test categories:
 
-#### `tests/e2e-otel/`
-OpenTelemetry component end-to-end tests.
-- Individual receiver, processor, exporter, connector, and extension tests
-- Each component has its own directory with test cases and verification scripts
-- Uses OpenTelemetry Operator for deployment
+The OpenTelemetry collector component tests (`tests/e2e-otel/`) moved to the `tests/e2e-otel` directory of the product operator repository, [openshift/open-telemetry-opentelemetry-operator](https://github.com/openshift/open-telemetry-opentelemetry-operator/tree/main/tests/e2e-otel), and are maintained there.
 
 #### `tests/e2e-disconnected/`
 Disconnected/air-gapped environment tests.
@@ -95,7 +85,7 @@ Performance and scalability tests.
 
 ### Component Test Structure
 
-Each OpenTelemetry component test follows this pattern:
+Each component test follows this pattern:
 ```
 component-name/
 ├── README.md                    # Component documentation

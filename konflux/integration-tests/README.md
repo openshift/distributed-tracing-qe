@@ -31,7 +31,7 @@ all other tasks are skipped and the run succeeds. So every scenario sees the FBC
 ## How a run works
 
 1. `parse-metadata` gets the application (`fbc-rhosdt-<ART version>`) and the FBC image (`component-container-image`) of the Snapshot.
-2. `resolve-ocp-version` reads the OCP version of the FBC (label `com.redhat.fbc.openshift.version`, otherwise the `version`
+2. `resolve-ocp-version` reads the OCP version of the FBC (label `dev.konflux-ci.fbc.openshift.versions`, otherwise the `version`
    label of the operator-registry base image) and skips the rest on a mismatch.
 3. `resolve-release` reads everything that depends on the release, so the pipelines have no per-release parameters (see
    [Where the values come from](#where-the-values-come-from)). It fails with a message before a cluster is requested when one

@@ -140,10 +140,10 @@ spec:
               set -euo pipefail
 
               # Only the config blob of the image is read (an FBC image is large). The label
-              # com.redhat.fbc.openshift.version (a JSON array, for example ["v4.14"]) wins when it is set,
+              # dev.konflux-ci.fbc.openshift.versions (a JSON array, for example ["v4.14"]) wins when it is set,
               # otherwise the version label of the operator-registry base image is used (for example v4.21.0).
               raw=$(skopeo inspect --retry-times 3 --config --override-os linux --override-arch amd64 "docker://${FBC_FRAGMENT}" \
-                | jq -r '.config.Labels["com.redhat.fbc.openshift.version"] // .config.Labels.version // empty')
+                | jq -r '.config.Labels["dev.konflux-ci.fbc.openshift.versions"] // .config.Labels.version // empty')
               if [ -z "${raw}" ]; then
                 echo "ERROR: no OCP version label on ${FBC_FRAGMENT}"
                 exit 1

@@ -985,6 +985,39 @@ spec:
               cd /tmp/otel-tests
               git checkout "${OTEL_TESTS_BRANCH}"
 
+              # Prepare the tests for the product (TRACING-7122), so that the product branch keeps the tests as they are upstream:
+              # - The collectors of some tests pin the community contrib collector image. Remove those image fields, so that the
+              #   operator runs its default collector, the Red Hat collector of the FBC under test.
+              # - The target allocator tests require nodes labeled ingress-ready, as on kind. The nodes of the hosted control plane
+              #   clusters cannot be labeled, so remove that nodeAffinity and let the tests run on any node.
+              # The premerge step of the OpenShift CI jobs does the same. Both are verified before any test runs.
+              CONTRIB_IMAGE_REGEX='^\s*image:.*opentelemetry-collector-releases/opentelemetry-collector-contrib'
+              contrib_files=$(grep -rlE --include='*.yaml' --include='*.yml' "${CONTRIB_IMAGE_REGEX}" tests/ || true)
+              if [[ -n "${contrib_files}" ]]; then
+                echo "Removing the contrib collector image from: $(tr '\n' ' ' <<< "${contrib_files}")"
+                # shellcheck disable=SC2086 # one file per line, the paths have no spaces
+                sed -i -E '/^\s*image:.*opentelemetry-collector-releases\/opentelemetry-collector-contrib/d' ${contrib_files}
+              fi
+              affinity_files=$(grep -rl --include='*.yaml' --include='*.yml' 'ingress-ready' tests/ || true)
+              for affinity_file in ${affinity_files}; do
+                echo "Removing the ingress-ready nodeAffinity from ${affinity_file}"
+                yq -i 'del(.. | select(tag == "!!map" and has("nodeAffinity")) | select([.nodeAffinity | .. | select(tag == "!!map" and has("key") and .key == "ingress-ready")] | length > 0) | .nodeAffinity)' "${affinity_file}"
+                yq -i 'del(.. | select(tag == "!!map" and has("affinity")) | select((.affinity | tag) == "!!map" and (.affinity | length) == 0) | .affinity)' "${affinity_file}"
+              done
+              prepared=true
+              if grep -rnE --include='*.yaml' --include='*.yml' "${CONTRIB_IMAGE_REGEX}" tests/; then
+                echo "ERROR: the tests above still pin the contrib collector image."
+                prepared=false
+              fi
+              if grep -rn --include='*.yaml' --include='*.yml' 'ingress-ready' tests/; then
+                echo "ERROR: the tests above still require ingress-ready nodes."
+                prepared=false
+              fi
+              if [[ "${prepared}" != "true" ]]; then
+                exit 1
+              fi
+              echo "Verified: no contrib collector image and no ingress-ready nodeAffinity left in the tests."
+
               #Enable user workload monitoring
               oc apply -f tests/e2e-openshift/otlp-metrics-traces/01-workload-monitoring.yaml
               unset NAMESPACE

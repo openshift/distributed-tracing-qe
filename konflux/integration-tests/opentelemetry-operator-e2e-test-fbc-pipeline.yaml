@@ -38,6 +38,12 @@ spec:
     - name: skip_tests
       description: "Tests to be skipped seperated with a space delimiter"
       default: "tests/e2e/smoke-ip-families tests/e2e-otel/google* tests/e2e-otel/oidcauthextension tests/e2e-otel/*aws* tests/e2e-otel/azuremonitorlogs tests/e2e/smoke-ports tests/e2e-targetallocator/targetallocator-prometheuscr tests/e2e-instrumentation/instrumentation-go tests/e2e-multi-instrumentation/instrumentation-multi-multicontainer-go tests/e2e/httpRoute tests/e2e-instrumentation/instrumentation-php tests/e2e-instrumentation/instrumentation-php-multicontainer tests/e2e-instrumentation/instrumentation-php-initcontainer tests/e2e-instrumentation/instrumentation-ruby tests/e2e-instrumentation/instrumentation-ruby-multicontainer"
+    - name: rerun_max_failed_tests
+      description: "Rerun the failed tests only when the run has at most this many failed tests (TRACING-7123)"
+      default: "3"
+    - name: rerun_attempts
+      description: "How many times a failed test is rerun while it keeps failing. \"0\" turns the rerun off."
+      default: "3"
     - name: rhosdt_version
       description: "Optional. Version that tags the RapiDAST scan results in GCS (folder rhosdt/<version>). By default it is the ART version, for example 0.158."
       default: ""
@@ -945,6 +951,10 @@ spec:
           value: $(params.skip_tests)
         - name: OTEL_NAMESPACE
           value: $(params.namespace)
+        - name: RERUN_MAX_FAILED_TESTS
+          value: $(params.rerun_max_failed_tests)
+        - name: RERUN_ATTEMPTS
+          value: $(params.rerun_attempts)
         - name: clusterCredentialsSecretRef
           value: $(tasks.provision-cluster.results.secretRef)
       taskSpec:
@@ -955,8 +965,17 @@ spec:
             type: string
           - name: OTEL_NAMESPACE
             type: string
+          - name: RERUN_MAX_FAILED_TESTS
+            type: string
+          - name: RERUN_ATTEMPTS
+            type: string
           - name: clusterCredentialsSecretRef
             type: string
+        results:
+          - name: flaky-tests
+            description: Space-separated directories of the tests that failed and then passed on a rerun
+          - name: failing-tests
+            description: Space-separated directories of the tests that never passed in the run
         volumes:
           - name: credentials
             secret:
@@ -975,10 +994,37 @@ spec:
                 value: $(params.SKIP_TESTS)
               - name: OTEL_NAMESPACE
                 value: $(params.OTEL_NAMESPACE)
+              - name: RERUN_MAX_FAILED_TESTS
+                value: $(params.RERUN_MAX_FAILED_TESTS)
+              - name: RERUN_ATTEMPTS
+                value: $(params.RERUN_ATTEMPTS)
             image: quay.io/redhat-distributed-tracing-qe/konflux-e2e:latest
             script: |
               #!/bin/bash
               set -uo pipefail
+
+              first_failures=0
+              flaky_tests=()
+              failing_tests=()
+
+              # The task results are written on every exit, also when the step stops before the tests, so that
+              # check-its.sh can tell an empty list from a run without results. Tekton keeps the results of a step
+              # in its termination message of 4 KB, so the two lists together are capped at 3 KB.
+              cap() {
+                if (( ${#1} > 1500 )); then printf '%s...' "${1:0:1500}"; else printf '%s' "$1"; fi
+              }
+              # An exit before or between the tests, with no failed test listed, shows as step:exit-<code>.
+              write_results() {
+                local rc=$?
+                (( rc != 0 && ${#failing_tests[@]} == 0 )) && failing_tests=("step:exit-${rc}")
+                cap "${flaky_tests[*]}" > "$(results.flaky-tests.path)"
+                cap "${failing_tests[*]}" > "$(results.failing-tests.path)"
+              }
+              trap write_results EXIT
+
+              for value in "$RERUN_MAX_FAILED_TESTS" "$RERUN_ATTEMPTS"; do
+                [[ "$value" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "ERROR: rerun_max_failed_tests and rerun_attempts must be numbers"; exit 1; }
+              done
 
               echo "Run e2e tests"
               git clone https://github.com/openshift/open-telemetry-opentelemetry-operator.git /tmp/otel-tests
@@ -1093,8 +1139,116 @@ spec:
               # the directory does not exist.
               mkdir -p .testresults/e2e
 
-              # Initialize a variable to keep track of errors
-              any_errors=false
+              # Rerun of failed tests (TRACING-7123). Every chainsaw call goes through run_tests. When the run has at
+              # most RERUN_MAX_FAILED_TESTS failed tests (first runs only, counted over all calls so far), the failed
+              # tests of the call are rerun up to RERUN_ATTEMPTS times, each attempt with the tests that still fail.
+              # A test that passes on a rerun is flaky. The tests of a call are rerun before the next call starts, so
+              # they run on the same operator state as their first run.
+
+              # run_chainsaw <report name> <chainsaw args>: runs chainsaw and sets the global failed to the failed
+              # tests of its JUnit report (reportFormat JUNIT-TEST: every test is a <testsuite> named after the test
+              # directory, and a failed test has a <failure> element). Returns 0 when chainsaw passed, 1 when it
+              # failed and the report lists every failed test, and 2 when it cannot be trusted: chainsaw fails some
+              # tests without a <failure> in the report (a failed finally or cleanup, a namespace error), so the
+              # number of failed tests that chainsaw prints must match the failed tests (testcases) of the report.
+              run_chainsaw() {
+                local report="$1"; shift
+                local xml=".testresults/e2e/${report}.xml" log=".testresults/e2e/${report}.log" dir reported listed
+                failed=()
+                if chainsaw test --quiet --report-name "${report}" "$@" 2>&1 | tee "$log"; then
+                  return 0
+                fi
+                while IFS= read -r dir; do
+                  # The names come from the report: use only test directories of this checkout.
+                  if [[ "$dir" =~ ^tests/[A-Za-z0-9._/-]+$ && "$dir" != *..* && -d "$dir" ]]; then
+                    failed+=("$dir")
+                  else
+                    echo "Not a test directory of this checkout in report ${report}: ${dir:0:200}"
+                    return 2
+                  fi
+                done < <(awk '/<testsuite / { suite = ""; if (match($0, /name="[^"]*"/)) suite = substr($0, RSTART + 6, RLENGTH - 7) }
+                              /<failure/ && suite != "" { print suite }' "$xml" 2>/dev/null | sort -u)
+                # A directory can hold more than one test, so the testcases with a failure are counted.
+                listed=$(awk '/<testcase/ { counted = 0 } /<failure/ && !counted { n++; counted = 1 } END { print n + 0 }' "$xml" 2>/dev/null)
+                reported=$(sed -n 's/^- Failed *tests \([0-9][0-9]*\)$/\1/p' "$log" | tail -1)
+                if [[ -z "$reported" ]] || (( ${#failed[@]} == 0 || reported != ${listed:-0} )); then
+                  echo "chainsaw failed ${reported:-an unknown number of} tests and report ${report} lists ${listed:-0}: nothing to rerun."
+                  return 2
+                fi
+                return 1
+              }
+
+              # Wait up to 5 minutes until no namespace is Terminating, so that a rerun of a test with a fixed
+              # namespace does not start while the namespace of its failed run is still being deleted.
+              wait_for_namespace_cleanup() {
+                for _ in $(seq 1 30); do
+                  if ! oc get namespaces --no-headers 2>/dev/null | awk '$2 == "Terminating" { found = 1 } END { exit !found }'; then
+                    return 0
+                  fi
+                  sleep 10
+                done
+                echo "Namespaces still Terminating after 5 minutes, rerunning anyway:"
+                oc get namespaces --no-headers 2>/dev/null | awk '$2 == "Terminating" { print "  " $1 }'
+              }
+
+              # run_tests <report name> <chainsaw args, ending with --test-dir and the test directories>
+              run_tests() {
+                local report="$1"; shift
+                # The chainsaw options before --test-dir, such as --selector, are kept for the reruns.
+                local options=() arg rc
+                for arg in "$@"; do
+                  [[ "$arg" == "--test-dir" ]] && break
+                  options+=("$arg")
+                done
+
+                run_chainsaw "${report}" "$@"; rc=$?
+                (( rc == 0 )) && return 0
+                if (( rc == 2 )); then
+                  failing_tests+=("${failed[@]}" "${report}:unreported-failure")
+                  return 1
+                fi
+                first_failures=$(( first_failures + ${#failed[@]} ))
+                echo "Failed tests in ${report} (${#failed[@]}): ${failed[*]}"
+                if (( first_failures > RERUN_MAX_FAILED_TESTS )); then
+                  echo "${first_failures} failed tests in this run, more than ${RERUN_MAX_FAILED_TESTS}: no rerun."
+                  failing_tests+=("${failed[@]}")
+                  return 1
+                fi
+
+                local remaining=("${failed[@]}") attempt dir still
+                for (( attempt = 1; attempt <= RERUN_ATTEMPTS && ${#remaining[@]} > 0; attempt++ )); do
+                  # The tests task must end within 3h30m of the start of the PipelineRun, which includes the cluster
+                  # provisioning, the operator installs and the DAST scan: start no rerun after 90 minutes of tests.
+                  if (( SECONDS > 90 * 60 )); then
+                    echo "The tests run for more than 90 minutes: no more reruns."
+                    break
+                  fi
+                  wait_for_namespace_cleanup
+                  echo "Rerun ${attempt} of ${RERUN_ATTEMPTS} (${report}): ${remaining[*]}"
+                  run_chainsaw "${report}-rerun-${attempt}" "${options[@]}" --test-dir "${remaining[@]}"; rc=$?
+                  if (( rc == 2 )); then
+                    failing_tests+=("${report}:unreported-failure")
+                    break
+                  fi
+                  still=()
+                  for dir in "${remaining[@]}"; do
+                    if printf '%s\n' "${failed[@]}" | grep -qxF -- "$dir"; then
+                      still+=("$dir")
+                    else
+                      echo "Flaky: ${dir} passed on rerun ${attempt}"
+                      flaky_tests+=("$dir")
+                    fi
+                  done
+                  remaining=("${still[@]}")
+                done
+
+                if (( ${#remaining[@]} > 0 )); then
+                  echo "Failing after the reruns (${report}): ${remaining[*]}"
+                  failing_tests+=("${remaining[@]}")
+                  return 1
+                fi
+                return 0
+              }
 
               # Set the sidecar selector from the OpenShift version
               selector="sidecar=legacy"
@@ -1102,9 +1256,11 @@ spec:
                 selector="sidecar=native"
               fi
 
+              # run_tests fails when a test still fails after its reruns, or was not rerun
+              all_passed=true
+
               # Execute OpenTelemetry e2e tests
-              chainsaw test \
-              --quiet \
+              run_tests e2e \
               --test-dir \
               tests/e2e \
               tests/e2e-autoscale \
@@ -1115,15 +1271,14 @@ spec:
               tests/e2e-otel \
               tests/e2e-multi-instrumentation \
               tests/e2e-targetallocator-cr \
-              tests/e2e-targetallocator || any_errors=true
+              tests/e2e-targetallocator || all_passed=false
 
               # Execute sidecar-related tests with version-dependent selector
-              chainsaw test \
-              --quiet \
+              run_tests e2e-sidecar \
               --selector "$selector" \
               --test-dir \
               tests/e2e-prometheuscr \
-              tests/e2e-sidecar || any_errors=true
+              tests/e2e-sidecar || all_passed=false
 
               # Set the operator environment variables for metadata filters tests.
               OTEL_CSV_NAME=$(oc get subscription opentelemetry-product -n "${OTEL_NAMESPACE}" -o jsonpath='{.status.installedCSV}')
@@ -1144,13 +1299,13 @@ spec:
               fi
 
               # Execute OpenTelemetry e2e tests
-              chainsaw test \
-              --quiet \
+              run_tests e2e-metadata-filters \
               --test-dir \
-              tests/e2e-metadata-filters || any_errors=true
+              tests/e2e-metadata-filters || all_passed=false
 
-              # Check if any errors occurred
-              if $any_errors; then
+              echo "Flaky tests (passed on a rerun): ${flaky_tests[*]:-none}"
+              echo "Failing tests: ${failing_tests[*]:-none}"
+              if [[ "$all_passed" != "true" ]]; then
                 echo "Tests failed, check the logs for more details."
                 exit 1
               else

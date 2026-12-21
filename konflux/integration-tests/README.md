@@ -48,6 +48,31 @@ all other tasks are skipped and the run succeeds. So every scenario sees the FBC
 
 The tests are cloned from `openshift/open-telemetry-opentelemetry-operator`, from the branch of the release.
 
+### Rerun of failed tests
+
+The e2e task reruns the tests that fail, on the same cluster, before it fails the run. Each `chainsaw test` call writes its own
+JUnit report (`e2e`, `e2e-sidecar` and `e2e-metadata-filters` in `.testresults/e2e`), and the failed tests are read from it.
+
+- When the run has more failed tests than `rerun_max_failed_tests` (default `"3"`), nothing is rerun and the run fails as before.
+  Only the failures of the first runs count, over all the calls so far.
+- Otherwise the failed tests of the call are rerun up to `rerun_attempts` times (default `"3"`, `"0"` turns the rerun off). Each
+  attempt reruns only the tests that still fail, with the same `--selector`, after waiting up to 5 minutes for terminating
+  namespaces. Its report is `<report>-rerun-<n>`.
+- A test that passes on a rerun is flaky. The run passes when no test is left failing.
+- chainsaw fails some tests without a failure in the report, such as a failed `finally` or `cleanup` or a namespace error. When
+  the number of failed tests that chainsaw prints is not the number in the report, or the report has none, the tests of that
+  `chainsaw test` call are not rerun any more and the run fails (`<report>:unreported-failure` in `failing-tests`). The later
+  calls still rerun their own failed tests.
+- No rerun starts after 60 minutes of tests, so that the run ends within the timeout of the tests task.
+
+The task writes the results `flaky-tests` and `failing-tests` (the tests that never passed), as space-separated test directories,
+also when the step stops early. A list cut to fit the size limit of the results ends with the entry `...`;
+the log has the full lists. A step that stops with no failed test listed, such as a failed setup, shows as
+`step:exit-<code>` in `failing-tests`.
+The release check of the workspace (`check-its.sh` of the `otel-art-reference` skill) reads them from the TaskRun. The e2e scenarios set
+the ITS annotations `test.appstudio.openshift.io/pipeline_timeout`, `tasks_timeout` and `finally_timeout` (3h0m0s, 2h45m0s and
+15m0s) to leave time for the reruns.
+
 ## Where the values come from
 
 The pipelines read the release from the FBC under test, so nothing is edited for a release.
